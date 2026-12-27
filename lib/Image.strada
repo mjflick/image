@@ -1,0 +1,1225 @@
+/*
+ This file is part of image, a package for the Strada Language.
+ Copyright (c) 2026 Michael J. Flickinger
+
+ This program is free software: you can redistribute it and/or modify
+ it under the terms of the GNU General Public License as published by
+ the Free Software Foundation, version 2.
+
+ This program is distributed in the hope that it will be useful, but
+ WITHOUT ANY WARRANTY; without even the implied warranty of
+ MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU
+ General Public License for more details.
+
+ You should have received a copy of the GNU General Public License
+ along with this program. If not, see <http://www.gnu.org/licenses/>.
+*/
+
+=head1 NAME
+
+Image - resize, crop, rotate, convert and draw on pictures
+
+=head1 SYNOPSIS
+
+    use Image;
+
+    my $img = Image->load("photo.jpg");                 # turned upright (EXIF)
+    $img->thumbnail(200, 200)->save("thumb.webp");      # cut to a square
+    $img->resize(width => 1200)->save("web.jpg", quality => 80);
+
+    my $safe = Image->from_data($upload, max_pixels => 20000000, formats => ["jpeg", "png"]);
+    my $png = $safe->crop(10, 10, 300, 200)->to_data("png");
+
+    my $i = Image::info($upload);          # reads the header only
+    say($i->{"format"} . " " . $i->{"width"} . "x" . $i->{"height"});
+
+    my $card = Image->new(400, 200, "#ffffff");
+    $card->fill_rect(0, 0, 400, 40, "#204080");
+    $card->overlay($img->resize(width => 100), 20, 60, opacity => 0.8);
+    $card->text(20, 28, "Hello", font => "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+                size => 16, color => "white");
+    $card->save("card.png");
+
+=head1 DESCRIPTION
+
+Reads and writes JPEG, PNG and WebP with the GD library (libgd 2.1 or later,
+built with these formats; C<libgd-dev> on Debian and Ubuntu, C<gd-devel> on
+Fedora, C<gd> in Homebrew). Pictures are held as 8-bit RGB with 7 bits of
+transparency.
+
+Methods that change the size or position of pixels (C<resize>, C<crop>, ...)
+return a new picture and leave the old one alone; the drawing methods change the
+picture and return it. Everything that goes wrong throws C<"Image: ...">.
+Coordinates start at 0, 0 in the upper left corner.
+
+=head2 Reading
+
+C<< Image->load(PATH, OPTIONS) >> and C<< Image->from_data(BYTES, OPTIONS) >>.
+The size is read from the file's header and checked before anything is decoded.
+Options:
+
+=over 4
+
+=item max_pixels
+
+The most pixels (width times height), default 40000000. A pixel takes 4 bytes
+of memory while the picture is open.
+
+=item max_bytes
+
+The most bytes of the file, default 67108864.
+
+=item formats
+
+The formats to accept, an array reference of C<"jpeg">, C<"png">, C<"webp">;
+default all three. The format is recognised by the contents, never by a name.
+
+=item orient
+
+1 (default) turns a photo upright as its EXIF orientation says; 0 leaves it.
+
+=item damaged
+
+1 accepts a JPEG that ends too early (the missing part is grey); default 0:
+it is an error.
+
+=back
+
+C<Image::info(BYTES)> and C<Image::info_file(PATH)> decode nothing and return
+C<{format, width, height, orientation, animated}>. C<orientation> is EXIF's 1 to
+8 (1 when there is none); with 5 to 8 width and height change places when the
+photo is turned upright. They do not need GD.
+
+C<< Image->new(WIDTH, HEIGHT, COLOR) >> makes an empty picture; without a COLOR
+it is transparent. C<Image::available()> is 1 when the program was built with GD.
+
+=head2 Looking
+
+C<width>, C<height>, C<format> (what it was read from, C<""> for a new one),
+C<pixel(X, Y)> (an array reference: red, green, blue, opacity, each 0 to 255),
+C<has_alpha> (1 when some pixel is not opaque).
+
+=head2 New pictures from old
+
+C<resize(width =E<gt> W, height =E<gt> H, fit =E<gt> F)>: with one of the two, the other
+follows. With both, F says what happens to the proportions: C<"inside">
+(default) keeps them and fits into W x H, C<"cover"> keeps them, fills W x H and
+cuts off what stands out, C<"fill"> stretches. C<gravity> says what C<cover>
+keeps: C<"center"> (default), C<"north">, C<"south">, C<"east">, C<"west">,
+C<"northwest">, C<"northeast">, C<"southwest">, C<"southeast">.
+C<enlarge =E<gt> 0> never makes a picture bigger than it was. The filter is
+Lanczos; it takes transparency into account.
+
+C<thumbnail(W, H)>: C<resize> with C<cover>. C<thumbnail(N)>: fits into N x N.
+Neither enlarges.
+
+C<crop(X, Y, WIDTH, HEIGHT)>: the area must lie inside the picture.
+
+C<rotate(DEGREES, COLOR)>: clockwise. Multiples of 90 lose nothing; for other
+angles the picture grows and the corners get COLOR (default transparent).
+
+C<flip("horizontal")> swaps left and right, C<flip("vertical")> top and bottom.
+
+C<flatten(COLOR)>: puts the picture on a background. C<copy()>.
+
+=head2 Drawing
+
+Colours are C<"#rrggbb">, C<"#rgb">, C<"#rrggbbaa"> (aa: opacity), C<"black">,
+C<"white">, C<"red">, C<"green">, C<"blue">, C<"yellow">, C<"gray">,
+C<"transparent">, or C<[red, green, blue]> / C<[red, green, blue, opacity]>
+with numbers from 0 to 255.
+
+C<fill(COLOR)>; C<set_pixel(X, Y, COLOR)>;
+C<fill_rect(X, Y, WIDTH, HEIGHT, COLOR)>;
+C<rect(X, Y, WIDTH, HEIGHT, COLOR, LINEWIDTH)>;
+C<line(X1, Y1, X2, Y2, COLOR, LINEWIDTH)>;
+C<ellipse(CX, CY, WIDTH, HEIGHT, COLOR)> (filled). C<fill> and C<set_pixel>
+replace what is there, the others paint over it. What lies outside the picture
+is not drawn.
+
+C<overlay(PICTURE, X, Y, opacity =E<gt> 0..1)>: puts another picture on this one.
+
+C<text(X, Y, TEXT, font =E<gt> FILE, size =E<gt> POINTS, color =E<gt> COLOR, angle =E<gt> DEGREES)>:
+X, Y is the left end of the baseline. C<font> (a TrueType or OpenType file) is
+required, size is 12, colour black, angle 0 (clockwise). TEXT is UTF-8 text.
+C<Image::text_size(TEXT, font =E<gt> FILE, size =E<gt> POINTS)> gives
+C<{width, height, ascent, left}> without drawing.
+
+=head2 Writing
+
+C<to_data(FORMAT, OPTIONS)> returns the bytes, C<save(PATH, OPTIONS)> writes a
+file, whose name ends in C<.jpg>, C<.jpeg>, C<.png> or C<.webp> (or give
+C<format>). The file appears, or is replaced, when it is complete. Options:
+C<quality> 1 to 100 (JPEG and WebP, default 85), C<lossless =E<gt> 1> (WebP),
+C<progressive =E<gt> 1> (JPEG), C<level> 0 to 9 (PNG), C<background> (JPEG has no
+transparency: what the picture is put on, default white).
+
+Nothing but the pixels is written: EXIF data, GPS positions, comments and
+thumbnails of the original are gone.
+
+=head1 LIMITS
+
+No animation: an animated WebP is refused, of an animated PNG the first picture
+is read. No colour management: an ICC profile is dropped, CMYK JPEGs are
+converted without one. 16-bit PNGs are reduced to 8 bits. JPEG files with more
+than 100 scans are refused (they take minutes to decode). Sizes up to 16383 for
+WebP, 65500 for JPEG. A hostile file is still handed to libgd, libjpeg, libpng
+and libwebp once its header passed: keep them up to date, and decode uploads in
+a process of their own (L<Parallel::Fork>) when that matters.
+
+=cut
+
+package Image;
+version "1.0.0";
+link_lib "gd";
+
+const int IMG_MAX_SCANS = 100;
+const int IMG_MAX_SIDE = 65500;
+
+__C__ {
+#include <stdlib.h>
+#include <string.h>
+#include <stdio.h>
+#include <stdarg.h>
+#include <math.h>
+#include <stdint.h>
+#if defined(__has_include)
+#if __has_include(<gd.h>)
+#define IMG_GD 1
+#include <gd.h>
+#endif
+#endif
+
+static __thread char img_err[256];
+
+static void img_fail(const char *m) { snprintf(img_err, sizeof img_err, "%s", m); }
+
+#ifdef IMG_GD
+
+static __thread int img_early;
+
+static void img_on_error(int prio, const char *fmt, va_list ap) {
+    char b[256];
+    size_t n;
+    (void)prio;
+    vsnprintf(b, sizeof b, fmt, ap);
+    n = strlen(b);
+    while (n > 0 && (b[n - 1] == '\n' || b[n - 1] == ' ')) b[--n] = 0;
+    if (strstr(b, "remature end")) img_early = 1;
+    if (!img_err[0]) img_fail(b);
+}
+
+#define IMG(h) ((gdImagePtr)(intptr_t)(h))
+
+static inline int img_a8(int c) { int a = 127 - ((c >> 24) & 127); return (a * 255 + 63) / 127; }
+static inline int img_pack(int r, int g, int b, int a) {
+    return ((127 - (a * 127 + 127) / 255) << 24) | (r << 16) | (g << 8) | b;
+}
+static inline int img_clamp(float v) { return v <= 0 ? 0 : v >= 255 ? 255 : (int)(v + 0.5f); }
+
+static gdImagePtr img_make(int64_t w, int64_t h) {
+    gdImagePtr im;
+    if (w < 1 || h < 1 || w > 65500 || h > 65500) { img_fail("size out of range"); return NULL; }
+    img_err[0] = 0;
+    im = gdImageCreateTrueColor((int)w, (int)h);
+    if (!im) { if (!img_err[0]) img_fail("not enough memory"); return NULL; }
+    gdImageAlphaBlending(im, 0);
+    gdImageSaveAlpha(im, 1);
+    return im;
+}
+
+static int64_t img_c_new(int64_t w, int64_t h, int64_t color) {
+    gdImagePtr im = img_make(w, h);
+    int x, y;
+    if (!im) return 0;
+    for (y = 0; y < im->sy; y++) for (x = 0; x < im->sx; x++) im->tpixels[y][x] = (int)color;
+    return (int64_t)(intptr_t)im;
+}
+
+static int64_t img_c_decode(int kind, void *buf, size_t len, int64_t w, int64_t h, int damaged) {
+    gdImagePtr im = NULL;
+    int x, y;
+    gdSetErrorMethod(img_on_error);
+    img_err[0] = 0;
+    img_early = 0;
+    if (len > 0x7fffffff) { img_fail("file too big"); return 0; }
+    if (kind == 1) im = gdImageCreateFromJpegPtrEx((int)len, buf, 1);
+    else if (kind == 2) im = gdImageCreateFromPngPtr((int)len, buf);
+    else im = gdImageCreateFromWebpPtr((int)len, buf);
+    if (!im) { if (!img_err[0]) img_fail("the file is damaged"); return 0; }
+    if (img_early && !damaged) { gdImageDestroy(im); img_fail("the file ends too early"); return 0; }
+    if (im->sx != w || im->sy != h) { gdImageDestroy(im); img_fail("the header and the contents disagree about the size"); return 0; }
+    if (!im->trueColor) {
+        if (!gdImagePaletteToTrueColor(im)) { gdImageDestroy(im); img_fail("not enough memory"); return 0; }
+    } else if (kind == 2 && im->transparent >= 0) {
+        int key = im->transparent & 0xffffff;
+        for (y = 0; y < im->sy; y++) for (x = 0; x < im->sx; x++)
+            if ((im->tpixels[y][x] & 0xffffff) == key) im->tpixels[y][x] = 0x7f000000 | key;
+    }
+    im->transparent = -1;
+    gdImageAlphaBlending(im, 0);
+    gdImageSaveAlpha(im, 1);
+    return (int64_t)(intptr_t)im;
+}
+
+static int img_c_alpha(gdImagePtr im) {
+    int x, y;
+    for (y = 0; y < im->sy; y++) for (x = 0; x < im->sx; x++) if (im->tpixels[y][x] >> 24) return 1;
+    return 0;
+}
+
+static StradaValue *img_c_encode(gdImagePtr im, int kind, int q, int flag) {
+    int n = 0;
+    void *p = NULL;
+    StradaValue *r;
+    gdSetErrorMethod(img_on_error);
+    img_err[0] = 0;
+    if (kind == 1) { gdImageInterlace(im, flag); p = gdImageJpegPtr(im, &n, q); gdImageInterlace(im, 0); }
+    else if (kind == 2) { gdImageSaveAlpha(im, img_c_alpha(im)); p = gdImagePngPtrEx(im, &n, q); gdImageSaveAlpha(im, 1); }
+    else p = gdImageWebpPtrEx(im, &n, q);
+    if (!p || n <= 0) { if (p) gdFree(p); if (!img_err[0]) img_fail("cannot write this format (is GD built with it?)"); return strada_new_undef(); }
+    r = strada_new_str_len((const char *)p, (size_t)n);
+    gdFree(p);
+    return r;
+}
+
+/* ---- Resampling: Lanczos (a = 3), colours weighted by opacity */
+
+static double img_lanczos(double x) {
+    double p;
+    if (x < 0) x = -x;
+    if (x < 1e-8) return 1.0;
+    if (x >= 3.0) return 0.0;
+    p = x * 3.14159265358979323846;
+    return 3.0 * sin(p) * sin(p / 3.0) / (p * p);
+}
+
+typedef struct { int first, n; } ImgSpan;
+
+/* dst pixels from src pixels [from, from + len) */
+static int img_weights(double from, double len, int src, int dst, ImgSpan **sp, float **wt) {
+    double scale = len / dst, f = scale < 1 ? 1 : scale, sup = 3.0 * f;
+    int k = (int)ceil(sup) * 2 + 1, i, j;
+    *sp = (ImgSpan *)malloc(sizeof(ImgSpan) * (size_t)dst);
+    *wt = (float *)malloc(sizeof(float) * (size_t)dst * (size_t)k);
+    if (!*sp || !*wt) { free(*sp); free(*wt); return 0; }
+    for (i = 0; i < dst; i++) {
+        double c = from + (i + 0.5) * scale, sum = 0;
+        int a = (int)(c - sup + 0.5), b = (int)(c + sup + 0.5);
+        float *w = *wt + (size_t)i * k;
+        double t[1];
+        if (a < 0) a = 0;
+        if (b > src) b = src;
+        if (b - a > k) b = a + k;
+        for (j = a; j < b; j++) { t[0] = img_lanczos((j + 0.5 - c) / f); w[j - a] = (float)t[0]; sum += t[0]; }
+        if (sum != 0) for (j = a; j < b; j++) w[j - a] = (float)(w[j - a] / sum);
+        (*sp)[i].first = a;
+        (*sp)[i].n = b - a;
+    }
+    return k;
+}
+
+static int64_t img_c_resize(gdImagePtr s, double bx, double by, double bw, double bh, int64_t dw, int64_t dh) {
+    gdImagePtr d = img_make(dw, dh);
+    ImgSpan *xs = NULL, *ys = NULL;
+    float *xw = NULL, *yw = NULL, *ring = NULL, *acc = NULL;
+    int *have = NULL, kx, ky, x, y, j, alpha, W;
+    if (!d) return 0;
+    W = d->sx;
+    alpha = img_c_alpha(s);
+    kx = img_weights(bx, bw, s->sx, d->sx, &xs, &xw);
+    ky = kx ? img_weights(by, bh, s->sy, d->sy, &ys, &yw) : 0;
+    if (!kx || !ky) { if (kx) { free(xs); free(xw); } gdImageDestroy(d); img_fail("not enough memory"); return 0; }
+    ring = (float *)malloc(sizeof(float) * 4 * (size_t)W * (size_t)ky);
+    acc = (float *)malloc(sizeof(float) * 4 * (size_t)W);
+    have = (int *)malloc(sizeof(int) * (size_t)ky);
+    if (!ring || !acc || !have) {
+        free(ring); free(acc); free(have); free(xs); free(ys); free(xw); free(yw);
+        gdImageDestroy(d); img_fail("not enough memory"); return 0;
+    }
+    for (j = 0; j < ky; j++) have[j] = -1;
+    for (y = 0; y < d->sy; y++) {
+        ImgSpan v = ys[y];
+        float *vw = yw + (size_t)y * ky;
+        int *out = d->tpixels[y];
+        memset(acc, 0, sizeof(float) * 4 * (size_t)W);
+        for (j = 0; j < v.n; j++) {
+            int sy = v.first + j, slot = sy % ky;
+            float *row = ring + (size_t)slot * 4 * W, w = vw[j];
+            if (have[slot] != sy) {
+                const int *in = s->tpixels[sy];
+                for (x = 0; x < W; x++) {
+                    float r = 0, g = 0, b = 0, a = 0, *hw = xw + (size_t)x * kx;
+                    const int *px = in + xs[x].first;
+                    int i, n = xs[x].n;
+                    if (!alpha) {
+                        for (i = 0; i < n; i++) {
+                            int c = px[i];
+                            r += hw[i] * ((c >> 16) & 255); g += hw[i] * ((c >> 8) & 255); b += hw[i] * (c & 255);
+                        }
+                        a = 1;
+                    } else {
+                        for (i = 0; i < n; i++) {
+                            int c = px[i];
+                            float o = hw[i] * (127 - (c >> 24)) / 127.0f;
+                            r += o * ((c >> 16) & 255); g += o * ((c >> 8) & 255); b += o * (c & 255); a += o;
+                        }
+                    }
+                    row[x * 4] = r; row[x * 4 + 1] = g; row[x * 4 + 2] = b; row[x * 4 + 3] = a;
+                }
+                have[slot] = sy;
+            }
+            for (x = 0; x < W * 4; x++) acc[x] += w * row[x];
+        }
+        for (x = 0; x < W; x++) {
+            float *p = acc + x * 4, a = p[3];
+            int o;
+            if (!alpha) { out[x] = (img_clamp(p[0]) << 16) | (img_clamp(p[1]) << 8) | img_clamp(p[2]); continue; }
+            o = a <= 0 ? 0 : a >= 1 ? 127 : (int)(a * 127 + 0.5f);
+            if (o == 0) { out[x] = 0x7f000000; continue; }
+            out[x] = ((127 - o) << 24) | (img_clamp(p[0] / a) << 16) | (img_clamp(p[1] / a) << 8) | img_clamp(p[2] / a);
+        }
+    }
+    free(ring); free(acc); free(have); free(xs); free(ys); free(xw); free(yw);
+    return (int64_t)(intptr_t)d;
+}
+
+/* The eight positions of EXIF: how = 1..8, as the orientation to undo */
+static int64_t img_c_orient(gdImagePtr s, int how) {
+    int w = s->sx, h = s->sy, x, y, swap = how >= 5;
+    gdImagePtr d = img_make(swap ? h : w, swap ? w : h);
+    if (!d) return 0;
+    for (y = 0; y < h; y++) for (x = 0; x < w; x++) {
+        int c = s->tpixels[y][x], X, Y;
+        switch (how) {
+            case 2: X = w - 1 - x; Y = y; break;
+            case 3: X = w - 1 - x; Y = h - 1 - y; break;
+            case 4: X = x; Y = h - 1 - y; break;
+            case 5: X = y; Y = x; break;
+            case 6: X = h - 1 - y; Y = x; break;
+            case 7: X = h - 1 - y; Y = w - 1 - x; break;
+            case 8: X = y; Y = w - 1 - x; break;
+            default: X = x; Y = y;
+        }
+        d->tpixels[Y][X] = c;
+    }
+    return (int64_t)(intptr_t)d;
+}
+
+static int64_t img_c_crop(gdImagePtr s, int x0, int y0, int w, int h) {
+    gdImagePtr d = img_make(w, h);
+    int y;
+    if (!d) return 0;
+    for (y = 0; y < h; y++) memcpy(d->tpixels[y], s->tpixels[y0 + y] + x0, sizeof(int) * (size_t)w);
+    return (int64_t)(intptr_t)d;
+}
+
+static void img_get(gdImagePtr s, int x, int y, int bg, float w, float *t) {
+    int c = (x < 0 || y < 0 || x >= s->sx || y >= s->sy) ? bg : s->tpixels[y][x];
+    float o = w * (127 - (c >> 24)) / 127.0f;
+    t[0] += o * ((c >> 16) & 255); t[1] += o * ((c >> 8) & 255); t[2] += o * (c & 255); t[3] += o;
+}
+
+/* Clockwise by any angle, bilinear */
+static int64_t img_c_rotate(gdImagePtr s, double deg, int bg, double maxpx) {
+    double r = deg * 3.14159265358979323846 / 180.0, c = cos(r), n = sin(r);
+    double w = ceil(fabs(s->sx * c) + fabs(s->sy * n) - 1e-6), h = ceil(fabs(s->sx * n) + fabs(s->sy * c) - 1e-6);
+    gdImagePtr d;
+    int x, y;
+    if (w * h > maxpx) { img_fail("the turned picture would be too big"); return 0; }
+    d = img_make((int64_t)w, (int64_t)h);
+    if (!d) return 0;
+    for (y = 0; y < d->sy; y++) for (x = 0; x < d->sx; x++) {
+        double dx = x + 0.5 - w / 2, dy = y + 0.5 - h / 2;
+        double sx = dx * c + dy * n + s->sx / 2.0 - 0.5, sy = -dx * n + dy * c + s->sy / 2.0 - 0.5;
+        double fx = floor(sx), fy = floor(sy);
+        float u = (float)(sx - fx), v = (float)(sy - fy), t[4] = {0, 0, 0, 0};
+        int ix, iy, o;
+        if (fx < -1 || fy < -1 || fx >= s->sx || fy >= s->sy) { d->tpixels[y][x] = bg; continue; }
+        ix = (int)fx; iy = (int)fy;
+        img_get(s, ix, iy, bg, (1 - u) * (1 - v), t); img_get(s, ix + 1, iy, bg, u * (1 - v), t);
+        img_get(s, ix, iy + 1, bg, (1 - u) * v, t); img_get(s, ix + 1, iy + 1, bg, u * v, t);
+        o = t[3] >= 1 ? 127 : (int)(t[3] * 127 + 0.5f);
+        d->tpixels[y][x] = o <= 0 ? 0x7f000000 : ((127 - o) << 24) | (img_clamp(t[0] / t[3]) << 16) | (img_clamp(t[1] / t[3]) << 8) | img_clamp(t[2] / t[3]);
+    }
+    return (int64_t)(intptr_t)d;
+}
+
+/* c over what is there, with a further opacity */
+static inline int img_mix(int under, int c, float op) {
+    float a = op * (127 - (c >> 24)) / 127.0f, b = (127 - (under >> 24)) / 127.0f * (1 - a), t = a + b;
+    int o;
+    if (a <= 0) return under;
+    if (a >= 1) return c & 0xffffff;
+    o = t >= 1 ? 127 : (int)(t * 127 + 0.5f);
+    if (o <= 0) return 0x7f000000;
+#define IMG_CH(s) img_clamp((((c >> s) & 255) * a + ((under >> s) & 255) * b) / t)
+    return ((127 - o) << 24) | (IMG_CH(16) << 16) | (IMG_CH(8) << 8) | IMG_CH(0);
+#undef IMG_CH
+}
+
+static void img_c_overlay(gdImagePtr d, gdImagePtr s, int64_t x0, int64_t y0, double op) {
+    int64_t x, y, xa = x0 < 0 ? -x0 : 0, ya = y0 < 0 ? -y0 : 0;
+    int64_t xe = s->sx < d->sx - x0 ? s->sx : d->sx - x0, ye = s->sy < d->sy - y0 ? s->sy : d->sy - y0;
+    for (y = ya; y < ye; y++) for (x = xa; x < xe; x++) {
+        int *p = &d->tpixels[y0 + y][x0 + x];
+        *p = img_mix(*p, s->tpixels[y][x], (float)op);
+    }
+}
+
+static void img_c_rect(gdImagePtr d, int64_t x0, int64_t y0, int64_t w, int64_t h, int c, int replace) {
+    int64_t x, y, x1 = x0 + w, y1 = y0 + h;
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 > d->sx) x1 = d->sx;
+    if (y1 > d->sy) y1 = d->sy;
+    for (y = y0; y < y1; y++) for (x = x0; x < x1; x++) d->tpixels[y][x] = replace ? c : img_mix(d->tpixels[y][x], c, 1);
+}
+
+/* How much of the pixel at distance d outside an edge is covered */
+static inline float img_cover(double d) { return d <= -0.5 ? 1.0f : d >= 0.5 ? 0.0f : (float)(0.5 - d); }
+
+static void img_c_line(gdImagePtr d, double ax, double ay, double bx, double by, int c, double width) {
+    double half = width / 2, dx = bx - ax, dy = by - ay, L2 = dx * dx + dy * dy;
+    double x0 = fmin(ax, bx) - half - 1, x1 = fmax(ax, bx) + half + 2, y0 = fmin(ay, by) - half - 1, y1 = fmax(ay, by) + half + 2;
+    int x, y;
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 > d->sx) x1 = d->sx;
+    if (y1 > d->sy) y1 = d->sy;
+    for (y = (int)y0; y < y1; y++) for (x = (int)x0; x < x1; x++) {
+        double t = L2 > 0 ? ((x - ax) * dx + (y - ay) * dy) / L2 : 0, ex, ey;
+        float o;
+        if (t < 0) t = 0;
+        if (t > 1) t = 1;
+        ex = x - ax - t * dx; ey = y - ay - t * dy;
+        o = img_cover(sqrt(ex * ex + ey * ey) - half);
+        if (o > 0) d->tpixels[y][x] = img_mix(d->tpixels[y][x], c, o);
+    }
+}
+
+static void img_c_ellipse(gdImagePtr d, double cx, double cy, double w, double h, int c) {
+    double a = w / 2, b = h / 2, x0 = cx - a - 1, x1 = cx + a + 2, y0 = cy - b - 1, y1 = cy + b + 2;
+    int x, y;
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 > d->sx) x1 = d->sx;
+    if (y1 > d->sy) y1 = d->sy;
+    for (y = (int)y0; y < y1; y++) for (x = (int)x0; x < x1; x++) {
+        double u = (x - cx) / a, v = (y - cy) / b, k = sqrt(u * u + v * v), gu = u / a, gv = v / b, g = sqrt(gu * gu + gv * gv);
+        float o = img_cover(g > 0 ? (k - 1) * k / g : -1);
+        if (o > 0) d->tpixels[y][x] = img_mix(d->tpixels[y][x], c, o);
+    }
+}
+
+/* box: the corners as GD gives them */
+static int img_c_text(gdImagePtr im, int *box, const char *font, double size, double angle, int64_t x, int64_t y, const char *t, int c) {
+    char *e;
+    img_err[0] = 0;
+    if (im) gdImageAlphaBlending(im, 1);
+    e = gdImageStringFT(im, box, c, font, size, angle, (int)x, (int)y, t);
+    if (im) gdImageAlphaBlending(im, 0);
+    if (e) { img_fail(e); return 0; }
+    return 1;
+}
+
+#else
+/* Without GD every picture function reports it */
+typedef struct { int sx, sy; int **tpixels; } *gdImagePtr;
+#define IMG(h) ((gdImagePtr)(intptr_t)(h))
+#define IMG_NONE { img_fail("this program was built without the GD library (install libgd-dev and build again)"); return 0; }
+static int img_a8(int c) { return c; }
+static void gdImageDestroy(gdImagePtr i) { (void)i; }
+static int64_t img_c_new(int64_t w, int64_t h, int64_t c) IMG_NONE
+static int64_t img_c_decode(int k, void *b, size_t n, int64_t w, int64_t h, int d) IMG_NONE
+static int img_c_alpha(gdImagePtr i) IMG_NONE
+static StradaValue *img_c_encode(gdImagePtr i, int k, int q, int f) IMG_NONE
+static int64_t img_c_resize(gdImagePtr s, double a, double b, double c, double d, int64_t w, int64_t h) IMG_NONE
+static int64_t img_c_orient(gdImagePtr s, int h) IMG_NONE
+static int64_t img_c_crop(gdImagePtr s, int x, int y, int w, int h) IMG_NONE
+static int64_t img_c_rotate(gdImagePtr s, double d, int b, double m) IMG_NONE
+static void img_c_overlay(gdImagePtr d, gdImagePtr s, int64_t x, int64_t y, double o) { }
+static void img_c_rect(gdImagePtr d, int64_t x, int64_t y, int64_t w, int64_t h, int c, int r) { }
+static void img_c_line(gdImagePtr d, double a, double b, double e, double f, int c, double w) { }
+static void img_c_ellipse(gdImagePtr d, double a, double b, double e, double f, int c) { }
+static int img_c_text(gdImagePtr i, int *b, const char *f, double s, double a, int64_t x, int64_t y, const char *t, int c) IMG_NONE
+#endif
+}
+
+# ---------------------------------------------------------------- arguments
+
+private func fail(str $msg) void { throw "Image: " . $msg; }
+
+private func options(str $what, scalar $o, str $known) scalar {
+    foreach my str $k (keys(%{$o})) {
+        if (index(" " . $known . " ", " " . $k . " ") < 0) { fail($what . ": no option '" . $k . "'"); }
+    }
+    return $o;
+}
+
+private func number(str $what, scalar $v) num {
+    if (!defined($v) || ref($v) ne "" || ("" . $v) !~ /\A-?(\d+\.?\d*|\.\d+)([eE][-+]?\d+)?\z/) { fail($what . " is not a number"); }
+    my num $n = 0.0 + $v;
+    if ($n > 1000000000 || $n < -1000000000) { fail($what . " is out of range"); }
+    return $n;
+}
+
+private func whole(str $what, scalar $v, int $min, int $max) int {
+    my num $n = number($what, $v);
+    if ($n != math::floor($n)) { fail($what . " is not a whole number"); }
+    if ($n < $min || $n > $max) { fail($what . " must be from " . $min . " to " . $max); }
+    return int($n);
+}
+
+private func rgba_of(int $r, int $g, int $b, int $a) int {
+    return ((127 - int(($a * 127 + 127) / 255)) << 24) | ($r << 16) | ($g << 8) | $b;
+}
+
+private func color(scalar $c) int {
+    if (ref($c) eq "ARRAY") {
+        my int $n = scalar(@{$c});
+        if ($n != 3 && $n != 4) { fail("a colour needs 3 or 4 numbers"); }
+        my array @v = (0, 0, 0, 255);
+        for (my int $i = 0; $i < $n; $i++) { $v[$i] = whole("a colour value", $c->[$i], 0, 255); }
+        return rgba_of($v[0], $v[1], $v[2], $v[3]);
+    }
+    my str $s = (defined($c) && ref($c) eq "") ? lc("" . $c) : "?";
+    my hash %named = ("black" => "#000000", "white" => "#ffffff", "red" => "#ff0000", "green" => "#008000", "blue" => "#0000ff",
+        "yellow" => "#ffff00", "gray" => "#808080", "grey" => "#808080", "transparent" => "#00000000");
+    if (exists($named{$s})) { $s = $named{$s}; }
+    if ($s =~ /\A#([0-9a-f])([0-9a-f])([0-9a-f])\z/) { $s = "#" . $1 . $1 . $2 . $2 . $3 . $3; }
+    if ($s =~ /\A#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})?\z/) {
+        my str $a = defined($4) ? "" . $4 : "ff";
+        if ($a eq "") { $a = "ff"; }
+        return rgba_of(core::hex($1), core::hex($2), core::hex($3), core::hex($a));
+    }
+    fail("not a colour: " . ((defined($c) && ref($c) eq "") ? "'" . $c . "'" : "a reference or undef"));
+    return 0;
+}
+
+private func last_error() str {
+    my str $m = "";
+    __C__ {
+        strada_decref(m);
+        m = strada_new_str(img_err);
+    }
+    return $m;
+}
+
+# ---------------------------------------------------------------- headers
+
+private func u16(str $d, int $o, int $little = 0) int {
+    my int $a = core::get_byte($d, $o);
+    my int $b = core::get_byte($d, $o + 1);
+    return $little == 1 ? $a | ($b << 8) : ($a << 8) | $b;
+}
+
+private func u32(str $d, int $o, int $little = 0) int {
+    if ($little == 1) { return u16($d, $o, 1) | (u16($d, $o + 2, 1) << 16); }
+    return (u16($d, $o) << 16) | u16($d, $o + 2);
+}
+
+# The orientation in a TIFF block (what EXIF data is), 1 if there is none
+private func tiff_orientation(str $t) int {
+    my int $n = core::byte_length($t);
+    if ($n < 14) { return 1; }
+    my str $order = core::byte_substr($t, 0, 2);
+    if ($order ne "II" && $order ne "MM") { return 1; }
+    my int $le = $order eq "II" ? 1 : 0;
+    if (u16($t, 2, $le) != 42) { return 1; }
+    my int $at = u32($t, 4, $le);
+    if ($at < 8 || $at + 2 > $n) { return 1; }
+    my int $count = u16($t, $at, $le);
+    for (my int $i = 0; $i < $count; $i++) {
+        my int $e = $at + 2 + $i * 12;
+        if ($e + 12 > $n) { return 1; }
+        if (u16($t, $e, $le) == 274) {
+            my int $o = u16($t, $e + 8, $le);
+            return (u16($t, $e + 2, $le) == 3 && $o >= 1 && $o <= 8) ? $o : 1;
+        }
+    }
+    return 1;
+}
+
+private func jpeg_info(str $d) scalar {
+    my int $n = core::byte_length($d);
+    my int $p = 2;
+    my int $w = 0;
+    my int $h = 0;
+    my int $o = 0;
+    while ($p + 4 <= $n) {
+        if (core::get_byte($d, $p) != 255) { fail("damaged JPEG header"); }
+        my int $m = core::get_byte($d, $p + 1);
+        if ($m == 255) { $p++; next; }                               # fill byte
+        if ($m == 1 || ($m >= 208 && $m <= 216)) { $p += 2; next; }     # no length
+        if ($m == 218 || $m == 217) { last; }                        # picture data, end
+        my int $len = u16($d, $p + 2);
+        if ($len < 2 || $p + 2 + $len > $n) { fail("damaged JPEG header"); }
+        if ($m >= 192 && $m <= 207 && $m != 196 && $m != 200 && $m != 204 && $w == 0) {
+            if ($len < 8) { fail("damaged JPEG header"); }
+            $h = u16($d, $p + 5);
+            $w = u16($d, $p + 7);
+            if ($w == 0 || $h == 0) { fail("damaged JPEG header"); }
+        } elsif ($m == 225 && $o == 0 && $len >= 16 && core::byte_substr($d, $p + 4, 4) eq "Exif") {
+            $o = tiff_orientation(core::byte_substr($d, $p + 10, $len - 8));
+        }
+        $p += 2 + $len;
+    }
+    if ($w == 0) { fail("damaged JPEG header"); }
+    return { "format" => "jpeg", "width" => $w, "height" => $h, "orientation" => ($o == 0 ? 1 : $o), "animated" => 0 };
+}
+
+private func png_info(str $d) scalar {
+    my int $n = core::byte_length($d);
+    if ($n < 33 || core::byte_substr($d, 12, 4) ne "IHDR" || u32($d, 8) != 13) { fail("damaged PNG header"); }
+    my int $w = u32($d, 16);
+    my int $h = u32($d, 20);
+    if ($w == 0 || $h == 0 || $w > 2147483647 || $h > 2147483647) { fail("damaged PNG header"); }
+    my int $o = 1;
+    my int $anim = 0;
+    my int $p = 33;
+    for (my int $i = 0; $i < 10000 && $p + 12 <= $n; $i++) {
+        my int $len = u32($d, $p);
+        my str $t = core::byte_substr($d, $p + 4, 4);
+        if ($t eq "IEND" || $p + 12 + $len > $n) { last; }
+        if ($t eq "acTL") { $anim = 1; }
+        if ($t eq "eXIf") { $o = tiff_orientation(core::byte_substr($d, $p + 8, $len)); }
+        $p += 12 + $len;
+    }
+    return { "format" => "png", "width" => $w, "height" => $h, "orientation" => $o, "animated" => $anim };
+}
+
+# Width and height in the picture chunk itself
+private func webp_frame(str $d, str $type, int $p, int $len) array {
+    if ($type eq "VP8 " && $len >= 10 && u16($d, $p + 3) == 40193 && core::get_byte($d, $p + 5) == 42) {
+        return (u16($d, $p + 6, 1) & 16383, u16($d, $p + 8, 1) & 16383);
+    }
+    if ($type eq "VP8L" && $len >= 5 && core::get_byte($d, $p) == 47) {
+        my int $b = u32($d, $p + 1, 1);
+        return (($b & 16383) + 1, (($b >> 14) & 16383) + 1);
+    }
+    fail("damaged WebP header");
+    return (0, 0);
+}
+
+private func webp_info(str $d) scalar {
+    my int $n = core::byte_length($d);
+    my int $end = u32($d, 4, 1) + 8;
+    if ($end > $n) { fail("the file ends too early"); }
+    my int $p = 12;
+    my int $w = 0;
+    my int $h = 0;
+    my int $o = 1;
+    my int $anim = 0;
+    my int $canvas = 0;
+    my int $found = 0;
+    for (my int $i = 0; $i < 10000 && $p + 8 <= $end; $i++) {
+        my str $t = core::byte_substr($d, $p, 4);
+        my int $len = u32($d, $p + 4, 1);
+        if ($p + 8 + $len > $end) { last; }
+        if ($t eq "VP8X" && $i == 0) {
+            if ($len < 10) { fail("damaged WebP header"); }
+            $canvas = 1;
+            $anim = (core::get_byte($d, $p + 8) & 2) != 0 ? 1 : 0;
+            $w = (u32($d, $p + 12, 1) & 16777215) + 1;
+            $h = (u16($d, $p + 15, 1) | (core::get_byte($d, $p + 17) << 16)) + 1;
+        } elsif (($t eq "VP8 " || $t eq "VP8L") && $found == 0) {
+            my ($fw, $fh) = webp_frame($d, $t, $p + 8, $len);
+            if ($canvas == 1 && $anim == 0 && ($fw != $w || $fh != $h)) { fail("the header and the contents disagree about the size"); }
+            if ($canvas == 0) { $w = $fw; $h = $fh; }
+            $found = 1;
+        } elsif ($t eq "EXIF") {
+            my str $x = core::byte_substr($d, $p + 8, $len);
+            if (core::byte_substr($x, 0, 4) eq "Exif") { $x = core::byte_substr($x, 6, $len - 6); }
+            $o = tiff_orientation($x);
+        } elsif ($t eq "ANMF") { $found = 1; }
+        $p += 8 + $len + ($len & 1);
+    }
+    if ($found == 0 || $w == 0 || $h == 0) { fail("damaged WebP header"); }
+    return { "format" => "webp", "width" => $w, "height" => $h, "orientation" => $o, "animated" => $anim };
+}
+
+func info(scalar $data) scalar {
+    if (!defined($data) || ref($data) ne "") { fail("info needs the bytes of a file"); }
+    my str $d = "" . $data;
+    my int $n = core::byte_length($d);
+    if ($n >= 4 && core::get_byte($d, 0) == 255 && core::get_byte($d, 1) == 216 && core::get_byte($d, 2) == 255) { return jpeg_info($d); }
+    if ($n >= 8 && core::get_byte($d, 0) == 137 && core::byte_substr($d, 1, 7) eq "PNG\r\n\x1a\n") { return png_info($d); }
+    if ($n >= 20 && core::byte_substr($d, 0, 4) eq "RIFF" && core::byte_substr($d, 8, 4) eq "WEBP") { return webp_info($d); }
+    fail("not a JPEG, PNG or WebP picture");
+    return undef;
+}
+
+private func read_file(scalar $path, int $max) str {
+    if (!defined($path) || ref($path) ne "" || $path eq "") { fail("no file name"); }
+    if (!core::file_exists($path)) { fail("no such file: " . $path); }
+    if (!core::is_file($path)) { fail("not a plain file: " . $path); }
+    if (core::file_size($path) > $max) { fail($path . " is bigger than " . $max . " bytes"); }
+    my scalar $d = core::slurp($path);
+    if (!defined($d)) { fail("cannot read " . $path . ": " . core::strerror(core::errno())); }
+    return $d;
+}
+
+func info_file(scalar $path) scalar { return info(read_file($path, 1073741824)); }
+
+# ---------------------------------------------------------------- making
+
+func available() int {
+    my int $yes = 0;
+    __C__ {
+#ifdef IMG_GD
+        strada_decref(yes);
+        yes = strada_new_int(1);
+#endif
+    }
+    return $yes;
+}
+
+private func wrap(int $handle, str $format) scalar {
+    if ($handle == 0) { fail(last_error()); }
+    my int $wide = 0;
+    my int $high = 0;
+    __C__ {
+        strada_decref(wide); strada_decref(high);
+        wide = strada_new_int(IMG(strada_to_int(handle))->sx);
+        high = strada_new_int(IMG(strada_to_int(handle))->sy);
+    }
+    return bless({ "gd" => $handle, "w" => $wide, "h" => $high, "format" => $format }, "Image");
+}
+
+func DESTROY(scalar $self) void {
+    my int $hd = $self->{"gd"} // 0;
+    if ($hd == 0) { return; }
+    $self->{"gd"} = 0;
+    __C__ { gdImageDestroy(IMG(strada_to_int(hd))); }
+}
+
+private func handle(scalar $self) int { return $self->{"gd"}; }
+
+private func check_size(num $w, num $h) void {
+    if ($w < 1 || $h < 1) { fail("the size must be at least 1 x 1"); }
+    if ($w > IMG_MAX_SIDE || $h > IMG_MAX_SIDE) { fail("the size is limited to " . IMG_MAX_SIDE . " in each direction"); }
+    if ($w * $h > 500000000) { fail("a picture of " . $w . " x " . $h . " is too big"); }
+}
+
+func new(scalar $class, scalar $width, scalar $height, scalar $color = "transparent") scalar {
+    my int $w = whole("the width", $width, 1, IMG_MAX_SIDE);
+    my int $h = whole("the height", $height, 1, IMG_MAX_SIDE);
+    check_size($w, $h);
+    my int $c = color($color);
+    my int $hd = 0;
+    __C__ {
+        int64_t made = img_c_new(strada_to_int(w), strada_to_int(h), strada_to_int(c));
+        strada_decref(hd);
+        hd = strada_new_int(made);
+    }
+    return wrap($hd, "");
+}
+
+# Is there an end after the last scan, and are there not too many scans?
+private func check_scans(str $d, int $damaged) void {
+    my str $mark = core::pack("CC", 255, 218);
+    my int $n = 0;
+    my int $last = 0;
+    my int $p = byte_index($d, $mark, 0);
+    while ($p >= 0) {
+        $n++;
+        if ($n > IMG_MAX_SCANS) { fail("a JPEG with more than " . IMG_MAX_SCANS . " scans is not accepted"); }
+        $last = $p + 2;
+        $p = byte_index($d, $mark, $last);
+    }
+    if ($damaged == 0 && byte_index($d, core::pack("CC", 255, 217), $last) < 0) { fail("the file ends too early"); }
+}
+
+func from_data(scalar $class, scalar $data, hash %opt) scalar {
+    options("from_data", \%opt, "max_pixels max_bytes formats orient damaged");
+    if (!defined($data) || ref($data) ne "") { fail("from_data needs the bytes of a file"); }
+    my str $d = "" . $data;
+    my int $max = whole("max_bytes", $opt{"max_bytes"} // 67108864, 1, 1000000000);
+    if (core::byte_length($d) > $max) { fail("the file is bigger than " . $max . " bytes"); }
+    my scalar $i = info($d);
+    my str $format = $i->{"format"};
+    if (exists($opt{"formats"})) {
+        if (ref($opt{"formats"}) ne "ARRAY") { fail("formats must be an array reference"); }
+        my int $ok = 0;
+        foreach my str $f (@{$opt{"formats"}}) {
+            if ($f ne "jpeg" && $f ne "png" && $f ne "webp") { fail("no format '" . $f . "'"); }
+            if ($f eq $format) { $ok = 1; }
+        }
+        if ($ok == 0) { fail("a " . $format . " file is not accepted here"); }
+    }
+    my int $pixels = whole("max_pixels", $opt{"max_pixels"} // 40000000, 1, 500000000);
+    my int $w = $i->{"width"};
+    my int $h = $i->{"height"};
+    if ($w > IMG_MAX_SIDE || $h > IMG_MAX_SIDE || $w * $h > $pixels) {
+        fail("the picture is too big: " . $w . " x " . $h . ", allowed are " . $pixels . " pixels");
+    }
+    if ($format eq "webp" && $i->{"animated"} == 1) { fail("animated WebP files are not supported"); }
+    my int $kind = $format eq "jpeg" ? 1 : ($format eq "png" ? 2 : 3);
+    my int $bad = ($opt{"damaged"} // 0) ? 1 : 0;
+    if ($format eq "jpeg") { check_scans($d, $bad); }
+    my int $hd = 0;
+    __C__ {
+        size_t len = strada_str_len(d);
+        char *buf = strada_to_str(d);
+        int64_t made = img_c_decode((int)strada_to_int(kind), buf, len, strada_to_int(w), strada_to_int(h), (int)strada_to_int(bad));
+        free(buf);
+        strada_decref(hd);
+        hd = strada_new_int(made);
+    }
+    if ($hd == 0) { fail("cannot read this " . $format . " file: " . last_error()); }
+    my scalar $img = wrap($hd, $format);
+    if (($opt{"orient"} // 1) && $i->{"orientation"} > 1) { $img = turned($img, $i->{"orientation"}); }
+    return $img;
+}
+
+func load(scalar $class, scalar $path, hash %opt) scalar {
+    options("load", \%opt, "max_pixels max_bytes formats orient damaged");
+    my str $d = read_file($path, whole("max_bytes", $opt{"max_bytes"} // 67108864, 1, 1000000000));
+    return Image->from_data($d, %opt);
+}
+
+# ---------------------------------------------------------------- looking
+
+func width(scalar $self) int { return $self->{"w"}; }
+func height(scalar $self) int { return $self->{"h"}; }
+func format(scalar $self) str { return $self->{"format"}; }
+
+func has_alpha(scalar $self) int {
+    my int $hd = handle($self);
+    my int $yes = 0;
+    __C__ {
+        int v = img_c_alpha(IMG(strada_to_int(hd)));
+        strada_decref(yes);
+        yes = strada_new_int(v);
+    }
+    return $yes;
+}
+
+func pixel(scalar $self, scalar $x, scalar $y) scalar {
+    my int $px = whole("x", $x, 0, $self->{"w"} - 1);
+    my int $py = whole("y", $y, 0, $self->{"h"} - 1);
+    my int $hd = handle($self);
+    my int $c = 0;
+    my int $o = 0;
+    __C__ {
+        int v = IMG(strada_to_int(hd))->tpixels[strada_to_int(py)][strada_to_int(px)];
+        strada_decref(c); strada_decref(o);
+        c = strada_new_int(v & 0xffffff);
+        o = strada_new_int(img_a8(v));
+    }
+    return [$c >> 16, ($c >> 8) & 255, $c & 255, $o];
+}
+
+# ---------------------------------------------------------------- new pictures from old
+
+private func turned(scalar $self, int $how) scalar {
+    my int $hd = handle($self);
+    my int $out = 0;
+    __C__ {
+        int64_t made = img_c_orient(IMG(strada_to_int(hd)), (int)strada_to_int(how));
+        strada_decref(out);
+        out = strada_new_int(made);
+    }
+    return wrap($out, $self->{"format"});
+}
+
+func copy(scalar $self) scalar { return turned($self, 1); }
+
+private func resample(scalar $self, num $bx, num $by, num $bw, num $bh, int $dw, int $dh) scalar {
+    check_size($dw, $dh);
+    my int $hd = handle($self);
+    my int $out = 0;
+    __C__ {
+        int64_t made = img_c_resize(IMG(strada_to_int(hd)), strada_to_num(bx), strada_to_num(by), strada_to_num(bw), strada_to_num(bh),
+                                    strada_to_int(dw), strada_to_int(dh));
+        strada_decref(out);
+        out = strada_new_int(made);
+    }
+    return wrap($out, $self->{"format"});
+}
+
+private func at_least_1(num $v) int {
+    my int $n = int($v + 0.5);
+    return $n < 1 ? 1 : $n;
+}
+
+func resize(scalar $self, hash %opt) scalar {
+    options("resize", \%opt, "width height fit gravity enlarge");
+    my str $fit = $opt{"fit"} // "inside";
+    if ($fit ne "inside" && $fit ne "cover" && $fit ne "fill") { fail("resize: fit is 'inside', 'cover' or 'fill', not '" . $fit . "'"); }
+    my str $g = $opt{"gravity"} // "center";
+    if ($g !~ /\A(center|north|south|east|west|northwest|northeast|southwest|southeast)\z/) { fail("resize: no gravity '" . $g . "'"); }
+    my int $grow = ($opt{"enlarge"} // 1) ? 1 : 0;
+    my num $sw = $self->{"w"};
+    my num $sh = $self->{"h"};
+    my int $w = defined($opt{"width"}) ? whole("the width", $opt{"width"}, 1, IMG_MAX_SIDE) : 0;
+    my int $h = defined($opt{"height"}) ? whole("the height", $opt{"height"}, 1, IMG_MAX_SIDE) : 0;
+    if ($w == 0 && $h == 0) { fail("resize needs a width or a height"); }
+    if ($w == 0 || $h == 0) {
+        if ($grow == 0 && ($w > $sw || $h > $sh)) { return copy($self); }
+        my num $f = $w > 0 ? $w / $sw : $h / $sh;
+        return resample($self, 0, 0, $sw, $sh, $w > 0 ? $w : at_least_1($sw * $f), $h > 0 ? $h : at_least_1($sh * $f));
+    }
+    my num $fx = $w / $sw;
+    my num $fy = $h / $sh;
+    if ($fit eq "fill") {
+        if ($grow == 0) {
+            if ($w > $sw) { $w = int($sw); }
+            if ($h > $sh) { $h = int($sh); }
+        }
+        return resample($self, 0, 0, $sw, $sh, $w, $h);
+    }
+    if ($fit eq "inside") {
+        my num $f = $fx < $fy ? $fx : $fy;
+        if ($grow == 0 && $f > 1) { return copy($self); }
+        return resample($self, 0, 0, $sw, $sh, at_least_1($sw * $f), at_least_1($sh * $f));
+    }
+    my num $f = $fx > $fy ? $fx : $fy;
+    if ($grow == 0 && $f > 1) {
+        # not enlarged: only what stands out is cut off
+        $f = 1.0;
+        if ($w > $sw) { $w = int($sw); }
+        if ($h > $sh) { $h = int($sh); }
+    }
+    my num $bw = $w / $f;
+    my num $bh = $h / $f;
+    my num $bx = ($sw - $bw) / 2;
+    my num $by = ($sh - $bh) / 2;
+    if ($g =~ /west/) { $bx = 0; }
+    if ($g =~ /east/) { $bx = $sw - $bw; }
+    if ($g =~ /north/) { $by = 0; }
+    if ($g =~ /south/) { $by = $sh - $bh; }
+    return resample($self, $bx, $by, $bw, $bh, $w, $h);
+}
+
+func thumbnail(scalar $self, scalar $w, scalar $h = undef) scalar {
+    if (!defined($h)) { return $self->resize(width => $w, height => $w, enlarge => 0); }
+    return $self->resize(width => $w, height => $h, fit => "cover", enlarge => 0);
+}
+
+func crop(scalar $self, scalar $x, scalar $y, scalar $width, scalar $height) scalar {
+    my int $cx = whole("x", $x, 0, $self->{"w"} - 1);
+    my int $cy = whole("y", $y, 0, $self->{"h"} - 1);
+    my int $cw = whole("the width", $width, 1, IMG_MAX_SIDE);
+    my int $ch = whole("the height", $height, 1, IMG_MAX_SIDE);
+    if ($cx + $cw > $self->{"w"} || $cy + $ch > $self->{"h"}) {
+        fail("crop: " . $cw . " x " . $ch . " at " . $cx . ", " . $cy . " is not inside a picture of " . $self->{"w"} . " x " . $self->{"h"});
+    }
+    my int $hd = handle($self);
+    my int $out = 0;
+    __C__ {
+        int64_t made = img_c_crop(IMG(strada_to_int(hd)), (int)strada_to_int(cx), (int)strada_to_int(cy), (int)strada_to_int(cw), (int)strada_to_int(ch));
+        strada_decref(out);
+        out = strada_new_int(made);
+    }
+    return wrap($out, $self->{"format"});
+}
+
+func rotate(scalar $self, scalar $degrees, scalar $color = "transparent") scalar {
+    my num $deg = math::fmod(number("the angle", $degrees), 360);
+    my int $bg = color($color);
+    if ($deg < 0) { $deg += 360; }
+    if ($deg == 0) { return turned($self, 1); }
+    if ($deg == 90) { return turned($self, 6); }
+    if ($deg == 180) { return turned($self, 3); }
+    if ($deg == 270) { return turned($self, 8); }
+    my int $hd = handle($self);
+    my int $out = 0;
+    __C__ {
+        int64_t made = img_c_rotate(IMG(strada_to_int(hd)), strada_to_num(deg), (int)strada_to_int(bg), 500000000.0);
+        strada_decref(out);
+        out = strada_new_int(made);
+    }
+    return wrap($out, $self->{"format"});
+}
+
+func flip(scalar $self, scalar $how) scalar {
+    my str $h = $how // "";
+    if ($h ne "horizontal" && $h ne "vertical") { fail("flip needs 'horizontal' or 'vertical'"); }
+    return turned($self, $h eq "horizontal" ? 2 : 4);
+}
+
+func flatten(scalar $self, scalar $color = "white") scalar {
+    my scalar $out = Image->new($self->{"w"}, $self->{"h"}, $color);
+    $out->overlay($self, 0, 0);
+    $out->{"format"} = $self->{"format"};
+    return $out;
+}
+
+# ---------------------------------------------------------------- drawing
+
+private func paint_rect(scalar $self, scalar $x, scalar $y, scalar $w, scalar $h, scalar $color, int $replace) scalar {
+    my int $rx = whole("x", $x, -1000000, 1000000);
+    my int $ry = whole("y", $y, -1000000, 1000000);
+    my int $rw = whole("the width", $w, 0, 1000000);
+    my int $rh = whole("the height", $h, 0, 1000000);
+    my int $c = color($color);
+    my int $hd = handle($self);
+    __C__ {
+        img_c_rect(IMG(strada_to_int(hd)), strada_to_int(rx), strada_to_int(ry), strada_to_int(rw), strada_to_int(rh),
+                   (int)strada_to_int(c), (int)strada_to_int(replace));
+    }
+    return $self;
+}
+
+func fill(scalar $self, scalar $color) scalar { return paint_rect($self, 0, 0, $self->{"w"}, $self->{"h"}, $color, 1); }
+
+func set_pixel(scalar $self, scalar $x, scalar $y, scalar $color) scalar { return paint_rect($self, $x, $y, 1, 1, $color, 1); }
+
+func fill_rect(scalar $self, scalar $x, scalar $y, scalar $w, scalar $h, scalar $color) scalar { return paint_rect($self, $x, $y, $w, $h, $color, 0); }
+
+func rect(scalar $self, scalar $x, scalar $y, scalar $w, scalar $h, scalar $color, scalar $line = 1) scalar {
+    my int $t = whole("the line width", $line, 1, 10000);
+    my int $rw = whole("the width", $w, 0, 1000000);
+    my int $rh = whole("the height", $h, 0, 1000000);
+    if ($t * 2 >= $rw || $t * 2 >= $rh) { return paint_rect($self, $x, $y, $rw, $rh, $color, 0); }
+    paint_rect($self, $x, $y, $rw, $t, $color, 0);
+    paint_rect($self, $x, $y + $rh - $t, $rw, $t, $color, 0);
+    paint_rect($self, $x, $y + $t, $t, $rh - 2 * $t, $color, 0);
+    return paint_rect($self, $x + $rw - $t, $y + $t, $t, $rh - 2 * $t, $color, 0);
+}
+
+func line(scalar $self, scalar $x1, scalar $y1, scalar $x2, scalar $y2, scalar $color, scalar $line = 1) scalar {
+    my num $ax = number("x1", $x1);
+    my num $ay = number("y1", $y1);
+    my num $ex = number("x2", $x2);
+    my num $ey = number("y2", $y2);
+    my num $t = number("the line width", $line);
+    if ($t <= 0) { fail("the line width must be more than 0"); }
+    my int $c = color($color);
+    my int $hd = handle($self);
+    __C__ {
+        img_c_line(IMG(strada_to_int(hd)), strada_to_num(ax), strada_to_num(ay), strada_to_num(ex), strada_to_num(ey), (int)strada_to_int(c), strada_to_num(t));
+    }
+    return $self;
+}
+
+func ellipse(scalar $self, scalar $x, scalar $y, scalar $w, scalar $h, scalar $color) scalar {
+    my num $mx = number("the centre", $x);
+    my num $my1 = number("the centre", $y);
+    my num $ew = number("the width", $w);
+    my num $eh = number("the height", $h);
+    if ($ew <= 0 || $eh <= 0) { fail("an ellipse needs a width and a height above 0"); }
+    my int $c = color($color);
+    my int $hd = handle($self);
+    __C__ {
+        img_c_ellipse(IMG(strada_to_int(hd)), strada_to_num(mx), strada_to_num(my1), strada_to_num(ew), strada_to_num(eh), (int)strada_to_int(c));
+    }
+    return $self;
+}
+
+func overlay(scalar $self, scalar $picture, scalar $x, scalar $y, hash %opt) scalar {
+    options("overlay", \%opt, "opacity");
+    if (ref($picture) ne "Image") { fail("overlay needs a picture"); }
+    my int $ox = whole("x", $x, -1000000, 1000000);
+    my int $oy = whole("y", $y, -1000000, 1000000);
+    my num $op = number("opacity", $opt{"opacity"} // 1);
+    if ($op < 0 || $op > 1) { fail("opacity must be from 0 to 1"); }
+    my scalar $keep = $picture;
+    if ($picture->{"gd"} == $self->{"gd"}) { $keep = copy($self); }
+    my int $hd = handle($self);
+    my int $src = handle($keep);
+    __C__ {
+        img_c_overlay(IMG(strada_to_int(hd)), IMG(strada_to_int(src)), strada_to_int(ox), strada_to_int(oy), strada_to_num(op));
+    }
+    return $self;
+}
+
+# Draws, or with handle 0 only measures: the 8 corner numbers of GD
+private func write_text(int $hd, scalar $x, scalar $y, scalar $text, scalar $o) scalar {
+    if (!defined($o->{"font"})) { fail("text needs a font: the path of a .ttf or .otf file"); }
+    my scalar $path = core::realpath($o->{"font"});
+    if (!defined($path) || !core::is_file($path)) { fail("no such font file: " . $o->{"font"}); }
+    if (index($path, ";") >= 0) { fail("a font path with ';' cannot be used"); }     # GD splits at it
+    my str $font = $path;
+    my num $size = number("size", $o->{"size"} // 12);
+    if ($size < 1 || $size > 5000) { fail("size must be from 1 to 5000"); }
+    my num $rad = -1 * number("angle", $o->{"angle"} // 0) * 3.14159265358979 / 180;
+    my int $tx = whole("x", $x, -1000000, 1000000);
+    my int $ty = whole("y", $y, -1000000, 1000000);
+    my int $c = color($o->{"color"} // "black");
+    if (!defined($text) || ref($text) ne "") { fail("the text is not a string"); }
+    my str $t = "" . $text;
+    if (core::byte_length($t) > 100000) { fail("the text is too long"); }
+    if (index($t, chr(0)) >= 0) { fail("the text has a NUL byte"); }
+    $t =~ s/&/&amp;/g;                       # GD reads HTML entities
+    my array @box = (0, 0, 0, 0, 0, 0, 0, 0);
+    if ($t eq "") { return \@box; }
+    my str $got = "";
+    __C__ {
+        int b[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+        char *f = strada_to_str(font), *s = strada_to_str(t), r[160];
+        int64_t h = strada_to_int(hd);
+        r[0] = 0;
+        if (img_c_text(h ? IMG(h) : NULL, b, f, strada_to_num(size), strada_to_num(rad), strada_to_int(tx), strada_to_int(ty), s, (int)strada_to_int(c)))
+            snprintf(r, sizeof r, "%d %d %d %d %d %d %d %d", b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]);
+        free(f);
+        free(s);
+        strada_decref(got);
+        got = strada_new_str(r);
+    }
+    if ($got eq "") { fail("cannot write the text: " . last_error()); }
+    return [split(" ", $got)];
+}
+
+func text(scalar $self, scalar $x, scalar $y, scalar $text, hash %opt) scalar {
+    options("text", \%opt, "font size color angle");
+    write_text(handle($self), $x, $y, $text, \%opt);
+    return $self;
+}
+
+func text_size(scalar $text, hash %opt) scalar {
+    options("text_size", \%opt, "font size");
+    my scalar $b = write_text(0, 0, 0, $text, \%opt);
+    return { "width" => $b->[2] - $b->[0], "height" => $b->[1] - $b->[7], "ascent" => 0 - $b->[7], "left" => $b->[0] + 0 };
+}
+
+# ---------------------------------------------------------------- writing
+
+func to_data(scalar $self, scalar $format, hash %opt) str {
+    my str $f = lc($format // "");
+    if ($f eq "jpg") { $f = "jpeg"; }
+    if ($f ne "jpeg" && $f ne "png" && $f ne "webp") { fail("cannot write the format '" . $f . "' (jpeg, png or webp)"); }
+    options("writing " . $f, \%opt, $f eq "jpeg" ? "quality progressive background" : ($f eq "png" ? "level" : "quality lossless"));
+    my int $kind = $f eq "jpeg" ? 1 : ($f eq "png" ? 2 : 3);
+    my int $q = $f eq "png" ? whole("level", $opt{"level"} // 6, 0, 9) : whole("quality", $opt{"quality"} // 85, 1, 100);
+    my int $flag = ($opt{"progressive"} // 0) ? 1 : 0;
+    if ($opt{"lossless"} // 0) { $q = 101; }
+    if ($f eq "webp" && ($self->{"w"} > 16383 || $self->{"h"} > 16383)) { fail("WebP pictures are at most 16383 x 16383"); }
+    my scalar $src = $self;
+    if ($f eq "jpeg" && has_alpha($self)) { $src = $self->flatten($opt{"background"} // "white"); }
+    elsif (exists($opt{"background"})) { color($opt{"background"}); }
+    my int $hd = handle($src);
+    my scalar $out = undef;
+    __C__ {
+        StradaValue *v = img_c_encode(IMG(strada_to_int(hd)), (int)strada_to_int(kind), (int)strada_to_int(q), (int)strada_to_int(flag));
+        strada_decref(out);
+        out = v ? v : strada_new_undef();
+    }
+    if (!defined($out)) { fail("cannot make a " . $f . " file: " . last_error()); }
+    return $out;
+}
+
+func save(scalar $self, scalar $path, hash %opt) void {
+    my str $p = $path // "";
+    my str $f = $opt{"format"} // "";
+    delete($opt{"format"});
+    if ($p eq "") { fail("save needs a file name"); }
+    if ($f eq "") {
+        if ($p =~ /\.(jpg|jpeg|png|webp)\z/i) { $f = lc($1); }
+        else { fail("cannot tell the format from the name " . $p . ": give format => 'jpeg', 'png' or 'webp'"); }
+    }
+    my str $data = $self->to_data($f, %opt);
+    my str $tmp = $p . ".tmp" . core::getpid();
+    if (!core::spew($tmp, $data)) {
+        my str $why = core::strerror(core::errno());
+        core::unlink($tmp);
+        fail("cannot write " . $p . ": " . $why);
+    }
+    if (core::rename($tmp, $p) != 0) {
+        my str $why = core::strerror(core::errno());
+        core::unlink($tmp);
+        fail("cannot write " . $p . ": " . $why);
+    }
+}

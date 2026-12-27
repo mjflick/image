@@ -1,0 +1,268 @@
+/*
+ This file is part of image, a package for the Strada Language.
+ Copyright (c) 2026 Michael J. Flickinger
+
+ This program is free software: you can redistribute it and/or modify
+ it under the terms of the GNU General Public License as published by
+ the Free Software Foundation, version 2.
+
+ This program is distributed in the hope that it will be useful, but
+ WITHOUT ANY WARRANTY; without even the implied warranty of
+ MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU
+ General Public License for more details.
+
+ You should have received a copy of the GNU General Public License
+ along with this program. If not, see <http://www.gnu.org/licenses/>.
+*/
+
+# The pictures in t/data were made with Pillow (t/data/make_fixtures.py): what
+# this module reads, scales and mixes is compared with Pillow's results.
+use Image;
+use Test;
+use File::Temp;
+
+func d(str $n) str { return "t/data/" . $n; }
+
+# The largest difference of any channel, or -1 when the sizes differ
+func apart(scalar $a, scalar $b) int {
+    if ($a->width() != $b->width() || $a->height() != $b->height()) { return -1; }
+    my int $m = 0;
+    for (my int $y = 0; $y < $a->height(); $y++) {
+        for (my int $x = 0; $x < $a->width(); $x++) {
+            my scalar $p = $a->pixel($x, $y);
+            my scalar $q = $b->pixel($x, $y);
+            for (my int $i = 0; $i < 4; $i++) {
+                if ($i < 3 && $p->[3] < 16) { next; }          # the colour of a nearly invisible pixel
+                my int $v = math::abs($p->[$i] - $q->[$i]);
+                if ($v > $m) { $m = $v; }
+            }
+        }
+    }
+    return $m;
+}
+
+func near(scalar $a, scalar $b, int $most, str $name) void {
+    my int $m = apart($a, $b);
+    Test::ok($m >= 0 && $m <= $most, $name . " (difference " . $m . ")");
+}
+
+func headers() void {
+    Test::is_deeply(Image::info_file(d("base.png")), { "format" => "png", "width" => 60, "height" => 40, "orientation" => 1, "animated" => 0 }, "PNG header");
+    Test::is_deeply(Image::info_file(d("exif6.jpg")), { "format" => "jpeg", "width" => 32, "height" => 48, "orientation" => 6, "animated" => 0 }, "JPEG header");
+    Test::is_deeply(Image::info_file(d("exif6.png")), { "format" => "png", "width" => 32, "height" => 48, "orientation" => 6, "animated" => 0 }, "PNG with EXIF");
+    Test::is_deeply(Image::info_file(d("exif6.webp")), { "format" => "webp", "width" => 32, "height" => 48, "orientation" => 6, "animated" => 0 }, "WebP with EXIF");
+    Test::is_deeply(Image::info_file(d("lossy.webp")), { "format" => "webp", "width" => 60, "height" => 40, "orientation" => 1, "animated" => 0 }, "lossy WebP");
+    Test::is_deeply(Image::info_file(d("alpha.webp")), { "format" => "webp", "width" => 60, "height" => 40, "orientation" => 1, "animated" => 0 }, "lossless WebP");
+    Test::is(Image::info_file(d("animated.webp"))->{"animated"}, 1, "animated WebP");
+    Test::is(Image::info_file(d("bomb.png"))->{"width"}, 60000, "a huge PNG's header is harmless");
+    Test::throws(func () { Image::info("GIF89a......................"); }, "Image: not a JPEG, PNG or WebP picture");
+    Test::throws(func () { Image::info(""); }, "not a JPEG");
+    Test::throws(func () { Image::info(undef); }, "needs the bytes");
+    Test::throws(func () { Image::info_file("t/data/nothing.png"); }, "no such file");
+    # every beginning of every kind of file: an answer or an error, nothing else
+    foreach my str $f ("exif6.jpg", "alpha.webp", "exif6.webp", "exif6.png", "animated.webp") {
+        my str $all = core::slurp(d($f));
+        my int $n = core::byte_length($all);
+        my int $bad = 0;
+        for (my int $i = 0; $i < $n; $i++) {
+            if ($i > 300 && $i % 50 != 0) { next; }
+            try { Image::info(core::byte_substr($all, 0, $i)); }
+            catch ($e) { if ($e !~ /\AImage: /) { $bad++; Test::diag($f . " " . $i . ": " . $e); } }
+        }
+        Test::is($bad, 0, "cut off " . $f);
+    }
+}
+
+func reading() void {
+    my scalar $base = Image->load(d("base.png"));
+    Test::is_deeply($base->pixel(59, 0), [255, 0, 127, 255], "a pixel");
+    Test::is($base->has_alpha(), 0, "opaque");
+    near(Image->load(d("lossy.webp")), Image->load(d("lossy.png")), 2, "lossy WebP, as Pillow");
+    near(Image->load(d("progressive.jpg")), Image->load(d("progressive.png")), 2, "progressive JPEG, as Pillow");
+    near(Image->load(d("cmyk.jpg")), $base, 60, "CMYK JPEG");
+    my scalar $a = Image->load(d("alpha.png"));
+    near(Image->load(d("alpha.webp")), $a, 0, "PNG and WebP with transparency are the same");
+    Test::is($a->has_alpha(), 1, "transparent");
+    my scalar $k = Image->load(d("colorkey.png"));
+    Test::is($k->pixel(0, 0)->[3], 0, "a transparent colour (tRNS)");
+    Test::is($k->pixel(1, 1)->[3], 255, "the others are opaque");
+    my scalar $g = Image->load(d("gray.png"))->pixel(10, 10);
+    Test::ok($g->[0] == $g->[1] && $g->[1] == $g->[2], "grey PNG");
+    Test::ok(apart(Image->load(d("palette.png")), $base) > 0, "palette PNG");
+    for (my int $o = 1; $o <= 8; $o++) {
+        my scalar $e = Image->load(d("exif" . $o . ".jpg"));
+        my scalar $p = $e->pixel(4, 4);
+        my scalar $q = $e->pixel(40, 4);
+        my scalar $r = $e->pixel(4, 28);
+        Test::ok($e->width() == 48 && $e->height() == 32 && $p->[0] > 240 && $p->[1] < 15 && $q->[2] > 240 && $q->[0] < 15 && $r->[1] > 145 && $r->[0] < 15, "orientation " . $o);
+    }
+    Test::is(Image->load(d("exif6.jpg"), orient => 0)->width(), 32, "orient => 0");
+    Test::is(Image->load(d("exif6.webp"))->width(), 48, "WebP turned");
+    Test::is(Image->load(d("exif6.png"))->width(), 48, "PNG turned");
+}
+
+func refusing() void {
+    Test::throws(func () { Image->load(d("bomb.png")); }, "too big: 60000 x 60000");
+    Test::throws(func () { Image->load(d("base.png"), max_pixels => 2399); }, "too big");
+    Test::is(Image->load(d("base.png"), max_pixels => 2400)->width(), 60, "just small enough");
+    Test::throws(func () { Image->load(d("base.png"), max_bytes => 100); }, "bigger than 100 bytes");
+    Test::throws(func () { Image->load(d("base.png"), formats => ["jpeg"]); }, "a png file is not accepted here");
+    Test::throws(func () { Image->load(d("base.png"), formats => ["gif"]); }, "no format 'gif'");
+    Test::throws(func () { Image->load(d("base.png"), maxpixels => 1); }, "no option 'maxpixels'");
+    Test::throws(func () { Image->load(d("animated.webp")); }, "animated");
+    my str $j = core::slurp(d("progressive.jpg"));
+    my int $n = core::byte_length($j);
+    Test::throws(func () { Image->from_data(core::byte_substr($j, 0, int($n / 2))); }, "ends too early", "half a JPEG");
+    Test::is(Image->from_data(core::byte_substr($j, 0, int($n / 2)), damaged => 1)->width(), 60, "damaged => 1");
+    my str $scans = $j;
+    for (my int $i = 0; $i < 7; $i++) { $scans .= $scans; }
+    Test::throws(func () { Image->from_data($scans); }, "more than 100 scans");
+    foreach my str $f ("base.png", "alpha.webp", "lossy.webp") {
+        my str $all = core::slurp(d($f));
+        Test::throws(func () { Image->from_data(core::byte_substr($all, 0, core::byte_length($all) - 200)); }, "Image: ", "cut off " . $f);
+    }
+    # bytes changed at random places: a picture or an error
+    core::srand(7);
+    my int $bad = 0;
+    foreach my str $f ("base.png", "alpha.webp", "lossy.webp", "progressive.jpg", "exif6.jpg") {
+        my str $all = core::slurp(d($f));
+        for (my int $i = 0; $i < 60; $i++) {
+            my str $x = $all;
+            for (my int $k = 0; $k < 3; $k++) { $x = core::set_byte($x, int(math::rand() * core::byte_length($x)), int(math::rand() * 256)); }
+            try { Image->from_data($x, max_pixels => 1000000); }
+            catch ($e) { if ($e !~ /\AImage: /) { $bad++; Test::diag("" . $e); } }
+        }
+    }
+    Test::is($bad, 0, "300 damaged files");
+}
+
+func scaling() void {
+    my scalar $b = Image->load(d("base.png"));
+    near($b->resize(width => 23, height => 15, fit => "fill"), Image->load(d("small.png")), 2, "smaller, as Pillow");
+    near($b->resize(width => 150), Image->load(d("large.png")), 2, "larger, as Pillow");
+    near($b->thumbnail(20, 20), Image->load(d("cover.png")), 2, "cover, as Pillow");
+    my scalar $r = $b->resize(width => 30, height => 30);
+    Test::is($r->width() . "x" . $r->height(), "30x20", "inside keeps the proportions");
+    $r = $b->resize(height => 1);
+    Test::is($r->width() . "x" . $r->height(), "2x1", "one row");
+    $r = $b->resize(width => 1);
+    Test::is($r->width() . "x" . $r->height(), "1x1", "never 0");
+    $r = $b->resize(width => 100, height => 100, enlarge => 0);
+    Test::is($r->width() . "x" . $r->height(), "60x40", "enlarge => 0");
+    $r = $b->thumbnail(50, 50);
+    Test::is($r->width() . "x" . $r->height(), "50x40", "a thumbnail is not enlarged");
+    near($b->resize(width => 40, height => 40, fit => "cover", gravity => "west"), $b->crop(0, 0, 40, 40), 0, "gravity west");
+    near($b->resize(width => 40, height => 40, fit => "cover", gravity => "southeast"), $b->crop(20, 0, 40, 40), 0, "gravity southeast");
+    # an opaque red half beside a transparent green one: no green may leak
+    my scalar $t = Image->new(20, 20, "#00ff0000");
+    $t->fill_rect(0, 0, 10, 20, "red");
+    my scalar $s = $t->resize(width => 7);
+    my int $green = 0;
+    for (my int $x = 0; $x < 7; $x++) { if ($s->pixel($x, 3)->[3] > 0) { $green += $s->pixel($x, 3)->[1]; } }
+    Test::is($green, 0, "transparent colours do not leak");
+    Test::throws(func () { $b->resize(); }, "needs a width or a height");
+    Test::throws(func () { $b->resize(width => 0); }, "from 1 to");
+    Test::throws(func () { $b->resize(width => "10px"); }, "not a number");
+    Test::throws(func () { $b->resize(width => 5, height => 5, fit => "crop"); }, "fit is");
+    Test::throws(func () { $b->resize(width => 5, height => 5, gravity => "up"); }, "no gravity");
+    Test::throws(func () { $b->resize(width => 60000); }, "too big");
+}
+
+func moving() void {
+    my scalar $b = Image->load(d("base.png"));
+    my scalar $c = $b->crop(10, 5, 20, 30);
+    Test::is_deeply($c->pixel(0, 0), $b->pixel(10, 5), "crop");
+    Test::is_deeply($c->pixel(19, 29), $b->pixel(29, 34), "crop, last corner");
+    Test::throws(func () { $b->crop(50, 0, 11, 5); }, "not inside a picture of 60 x 40");
+    Test::is_deeply($b->rotate(90)->pixel(39, 0), $b->pixel(0, 0), "90 clockwise");
+    Test::is_deeply($b->rotate(-90)->pixel(0, 59), $b->pixel(0, 0), "90 the other way");
+    near($b->rotate(180), $b->flip("horizontal")->flip("vertical"), 0, "180");
+    near($b->rotate(450)->rotate(270), $b, 0, "all the way round");
+    my scalar $r = $b->rotate(30, "white");
+    Test::is($r->width() . "x" . $r->height(), "72x65", "30 degrees");
+    Test::is_deeply($r->pixel(0, 0), [255, 255, 255, 255], "the corner has the colour");
+    my scalar $m = $b->pixel(30, 20);
+    my scalar $n = $r->pixel(36, 32);
+    Test::ok(math::abs($m->[0] - $n->[0]) < 12 && math::abs($m->[1] - $n->[1]) < 12, "the middle stays");
+    Test::is($b->rotate(45)->pixel(0, 0)->[3], 0, "transparent corners");
+    Test::throws(func () { $b->flip("sideways"); }, "horizontal");
+    my scalar $k = $b->copy();
+    $k->fill("red");
+    Test::is_deeply($b->pixel(0, 0), [0, 0, 127, 255], "a copy is a copy");
+}
+
+func drawing() void {
+    my scalar $u = Image->new(60, 40, [200, 100, 50]);
+    near($u->copy()->overlay(Image->load(d("alpha.png")), 0, 0), Image->load(d("composite.png")), 2, "overlay, as Pillow");
+    near(Image->load(d("alpha.png"))->flatten([200, 100, 50]), Image->load(d("composite.png")), 2, "flatten");
+    my scalar $w = Image->new(10, 10, "white");
+    $w->overlay(Image->new(10, 10, "black"), 5, 5, opacity => 0.5);
+    Test::is_deeply($w->pixel(4, 4), [255, 255, 255, 255], "outside");
+    Test::is($w->pixel(5, 5)->[0], 128, "half black");
+    $w->overlay($w, -20, 0); $w->overlay($w, 100, 100); $w->overlay($w, -5, -5);
+    Test::is($w->pixel(0, 0)->[0], 128, "partly outside");
+    my scalar $p = Image->new(20, 20, "white");
+    $p->fill_rect(-5, -5, 10, 10, "#f00")->rect(8, 8, 10, 10, "blue")->line(0, 19, 19, 19, "black");
+    Test::is_deeply([$p->pixel(4, 4)->[1], $p->pixel(5, 5)->[1]], [0, 255], "fill_rect is cut at the edge");
+    Test::is_deeply([$p->pixel(8, 8)->[0], $p->pixel(9, 9)->[0], $p->pixel(17, 17)->[0], $p->pixel(18, 18)->[0]], [0, 255, 0, 255], "rect");
+    Test::is($p->pixel(7, 19)->[0], 0, "line");
+    $p->ellipse(10, 10, 6, 6, "green");
+    Test::is_deeply($p->pixel(10, 10), [0, 128, 0, 255], "ellipse");
+    $p->set_pixel(0, 10, "transparent");
+    Test::is($p->pixel(0, 10)->[3], 0, "set_pixel replaces");
+    Test::throws(func () { $p->fill("#12345"); }, "not a colour: '#12345'");
+    Test::throws(func () { $p->fill([1, 2]); }, "3 or 4 numbers");
+    Test::throws(func () { $p->fill([1, 2, 256]); }, "from 0 to 255");
+    Test::throws(func () { $p->pixel(20, 0); }, "from 0 to 19");
+    Test::throws(func () { $p->overlay("x", 0, 0); }, "needs a picture");
+    Test::throws(func () { $p->text(0, 0, "x"); }, "needs a font");
+    Test::throws(func () { $p->text(0, 0, "x", font => "t/data/none.ttf"); }, "no such font");
+    Test::throws(func () { $p->text(0, 0, "x", font => "t/data/base.png"); }, "cannot write the text");
+    my str $font = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf";
+    if (!core::is_file($font)) { Test::skip("no DejaVuSans.ttf", "text"); return; }
+    my scalar $s = Image::text_size("Hello", font => $font, size => 20);
+    Test::ok($s->{"width"} > 50 && $s->{"width"} < 80 && $s->{"ascent"} > 15 && $s->{"ascent"} < 30, "text_size");
+    Test::ok(Image::text_size("&#65;", font => $font)->{"width"} > 2 * Image::text_size("A", font => $font)->{"width"}, "no HTML entities");
+    my scalar $t = Image->new(100, 40, "white");
+    $t->text(5, 30, "Hé", font => $font, size => 20, color => "black");
+    my int $dark = 0;
+    for (my int $x = 0; $x < 100; $x++) { if ($t->pixel($x, 25)->[0] < 100) { $dark++; } }
+    Test::ok($dark > 3 && $dark < 40, "text is drawn");
+}
+
+func writing() void {
+    my str $dir = File::Temp::tempdir("CLEANUP", 1);
+    my scalar $b = Image->load(d("base.png"));
+    my scalar $a = Image->load(d("alpha.png"));
+    near(Image->from_data($b->to_data("png")), $b, 0, "PNG and back");
+    near(Image->from_data($a->to_data("png", level => 9)), $a, 0, "PNG with transparency");
+    near(Image->from_data($a->to_data("webp", lossless => 1)), $a, 0, "lossless WebP");
+    near(Image->from_data($b->to_data("webp", quality => 95)), $b, 60, "WebP");
+    near(Image->from_data($b->to_data("jpg", quality => 100)), $b, 12, "JPEG");
+    Test::ok(core::byte_length($b->to_data("jpeg", quality => 20)) < core::byte_length($b->to_data("jpeg", quality => 95)), "quality");
+    near(Image->from_data($a->to_data("jpeg", quality => 100, background => [200, 100, 50])), Image->load(d("composite.png")), 16, "JPEG on a background");
+    Test::ok(index(Image->load(d("exif6.jpg"))->to_data("jpeg"), "Exif") < 0, "no EXIF data is written");
+    $b->save($dir . "/x.WEBP");
+    Test::is(Image::info_file($dir . "/x.WEBP")->{"format"}, "webp", "save by name");
+    $b->save($dir . "/x.img", format => "png");
+    Test::is(Image->load($dir . "/x.img")->format(), "png", "save with a format");
+    Test::throws(func () { $b->save($dir . "/x.gif"); }, "cannot tell the format");
+    Test::throws(func () { $b->save($dir . "/no/x.png"); }, "cannot write .*No such file");
+    Test::throws(func () { $b->to_data("gif"); }, "cannot write the format 'gif'");
+    Test::throws(func () { $b->to_data("png", quality => 3); }, "no option 'quality'");
+    Test::throws(func () { $b->to_data("jpeg", quality => 101); }, "from 1 to 100");
+    Test::throws(func () { Image->new(16384, 1)->to_data("webp"); }, "at most 16383");
+    Test::throws(func () { Image->new(0, 10); }, "from 1 to");
+    Test::is(join(",", sort(core::readdir($dir))), "x.WEBP,x.img", "no temporary file is left");
+}
+
+func main() int {
+    headers();
+    if (!Image::available()) {
+        Test::throws(func () { Image->new(1, 1); }, "built without the GD library", "without GD: a clear error");
+        Test::skip("no libgd", "everything else");
+        return Test::done_testing();
+    }
+    reading(); refusing(); scaling(); moving(); drawing(); writing();
+    return Test::done_testing();
+}

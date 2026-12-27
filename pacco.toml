@@ -1,0 +1,9 @@
+[package]
+name = "image"
+version = "1.0.0"
+description = "Resize, crop, rotate, convert and draw on JPEG, PNG and WebP pictures, with limits for uploads"
+license = "GPL-2.0"
+keywords = ["image", "jpeg", "png", "webp", "thumbnail", "resize", "gd", "exif", "upload"]
+owners = ["mjflick"]
+
+[dependencies]
